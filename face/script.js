@@ -221,6 +221,7 @@
     $('manageNote').textContent = state.habits.length ? `${state.habits.length} on the list` : 'nothing on the list yet';
     $('manageList').innerHTML = state.habits.map(h =>
       `<li class="item" data-k="${esc(h.key)}">
+        <button type="button" class="grip" aria-label="Move ${esc(h.label)}. Drag, or use the up and down arrow keys." title="Drag to reorder">⋮⋮</button>
         <span class="name">${esc(h.label)}${h.detail ? `<small class="det">${esc(h.detail)}</small>` : ''}</span>
         <button type="button" class="del" data-k="${esc(h.key)}" aria-label="Remove ${esc(h.label)}" title="Remove">×</button>
       </li>`
@@ -254,6 +255,66 @@
       toast(`Couldn't remove: ${errText(e)}`, 7000);
     }
   }
+
+  /* ---------- drag to reorder (mouse, touch and arrow keys) ---------- */
+  let saving = false;
+  async function saveOrder(keys) {
+    saving = true; state.pending++;
+    try {
+      await post({ action: 'habit-reorder', keys });
+      await load(); renderAll();
+      if (bc) bc.postMessage('changed');
+    } catch (e) {
+      console.error('Reorder failed:', e);
+      toast(`Couldn't save the order: ${errText(e)}`, 7000);
+      try { await load(); } catch (x) { /* keep what we have */ }
+      renderAll();
+    } finally { state.pending--; saving = false; }
+  }
+  const orderNow = () => Array.from($('manageList').querySelectorAll('.item[data-k]')).map(li => li.dataset.k);
+  function moveHabit(key, to) {                                  // optimistic: reorder state.habits, then save
+    const from = state.habits.findIndex(h => h.key === key);
+    if (from < 0 || to < 0 || to >= state.habits.length || from === to) return;
+    const [h] = state.habits.splice(from, 1); state.habits.splice(to, 0, h);
+    renderAll();
+    saveOrder(state.habits.map(x => x.key));
+  }
+  function startDrag(ev, li) {
+    if (saving || ev.button > 0) return;
+    ev.preventDefault();
+    const list = $('manageList'), items = Array.from(list.querySelectorAll('.item[data-k]'));
+    const from = items.indexOf(li), key = li.dataset.k;
+    const rects = items.map(x => x.getBoundingClientRect());
+    const startY = ev.clientY, h = rects[from].height + 8;
+    let to = from;
+    li.classList.add('dragging'); li.setPointerCapture && li.setPointerCapture(ev.pointerId);
+    const move = e => {
+      const dy = e.clientY - startY; li.style.transform = `translateY(${dy}px)`;
+      const mid = rects[from].top + dy + rects[from].height / 2;
+      to = items.reduce((best, _, i) => (mid > rects[i].top + rects[i].height / 2 ? i : best), 0);
+      if (mid < rects[0].top + rects[0].height / 2) to = 0;
+      items.forEach((x, i) => {
+        if (x === li) return;
+        const shift = from < to && i > from && i <= to ? -h : from > to && i >= to && i < from ? h : 0;
+        x.style.transform = shift ? `translateY(${shift}px)` : '';
+      });
+    };
+    const end = () => {
+      removeEventListener('pointermove', move); removeEventListener('pointerup', end); removeEventListener('pointercancel', end);
+      items.forEach(x => { x.style.transform = ''; x.classList.remove('dragging'); });
+      moveHabit(key, to);
+    };
+    addEventListener('pointermove', move); addEventListener('pointerup', end); addEventListener('pointercancel', end);
+  }
+  document.addEventListener('pointerdown', e => { const g = e.target.closest('.grip'); if (g) startDrag(e, g.closest('.item')); });
+  document.addEventListener('keydown', e => {
+    const g = e.target.closest && e.target.closest('.grip');
+    if (!g || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault();
+    const key = g.closest('.item').dataset.k, i = state.habits.findIndex(h => h.key === key);
+    moveHabit(key, i + (e.key === 'ArrowUp' ? -1 : 1));
+    requestAnimationFrame(() => { const n = Array.from(document.querySelectorAll('#manageList .item')).find(li => li.dataset.k === key); if (n) n.querySelector('.grip').focus(); });
+  });
 
   /* ---------- render ---------- */
   function renderAll() {
